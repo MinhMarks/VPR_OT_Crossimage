@@ -1,0 +1,127 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: vpr-bench-code
+data:
+  bench.py: |
+    import json
+    import os
+    import time
+    import urllib.error
+    import urllib.request
+    from concurrent.futures import ThreadPoolExecutor
+
+    TARGET_URL = os.environ["TARGET_URL"]
+    CONCURRENCY = int(os.environ.get("CONCURRENCY", "10"))
+    DURATION_SEC = int(os.environ.get("DURATION_SEC", "150"))
+
+    PAYLOAD = json.dumps(
+        {
+            "inputs": [
+                {
+                    "name": "input__0",
+                    "datatype": "FP32",
+                    "shape": [1, 3, 2, 2],
+                    "data": [0.0] * 12,
+                }
+            ],
+            "outputs": [
+                {"name": "output__0", "parameters": {"binary_data": True}}
+            ],
+        }
+    ).encode("utf-8")
+
+
+    def percentile(sorted_vals, p):
+        if not sorted_vals:
+            return 0.0
+        idx = min(len(sorted_vals) - 1, max(0, int(round((p / 100.0) * (len(sorted_vals) - 1)))))
+        return sorted_vals[idx]
+
+
+    def worker(stop_at):
+        ok = err = 0
+        lats_ms = []
+        while time.time() < stop_at:
+            t0 = time.perf_counter()
+            req = urllib.request.Request(TARGET_URL, data=PAYLOAD, method="POST")
+            req.add_header("Content-Type", "application/json")
+            try:
+                with urllib.request.urlopen(req, timeout=15) as resp:
+                    resp.read()
+                    if resp.status == 200:
+                        ok += 1
+                    else:
+                        err += 1
+            except Exception:
+                err += 1
+            lats_ms.append((time.perf_counter() - t0) * 1000.0)
+        return ok, err, lats_ms
+
+
+    def main():
+        t_start = time.perf_counter()
+        stop_at = time.time() + DURATION_SEC
+        total_ok = total_err = 0
+        all_lats = []
+
+        with ThreadPoolExecutor(max_workers=CONCURRENCY) as pool:
+            for ok, err, lats in pool.map(lambda _: worker(stop_at), range(CONCURRENCY)):
+                total_ok += ok
+                total_err += err
+                all_lats.extend(lats)
+
+        elapsed = max(1e-6, time.perf_counter() - t_start)
+        total = total_ok + total_err
+        sorted_lats = sorted(all_lats)
+        summary = {
+            "concurrency": CONCURRENCY,
+            "duration_sec": round(elapsed, 2),
+            "total_requests": total,
+            "ok_requests": total_ok,
+            "failed_requests": total_err,
+            "error_rate_pct": round((total_err / total * 100.0) if total else 0.0, 2),
+            "rps": round(total_ok / elapsed, 2),
+            "avg_ms": round((sum(sorted_lats) / len(sorted_lats)) if sorted_lats else 0.0, 2),
+            "p50_ms": round(percentile(sorted_lats, 50), 2),
+            "p95_ms": round(percentile(sorted_lats, 95), 2),
+            "p99_ms": round(percentile(sorted_lats, 99), 2),
+            "max_ms": round(sorted_lats[-1] if sorted_lats else 0.0, 2),
+        }
+        print("BENCH_JSON:" + json.dumps(summary), flush=True)
+
+
+    if __name__ == "__main__":
+        main()
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: __JOB_NAME__
+spec:
+  backoffLimit: 0
+  ttlSecondsAfterFinished: 300
+  template:
+    metadata:
+      labels:
+        app: vpr-bench
+    spec:
+      restartPolicy: Never
+      containers:
+        - name: bench
+          image: python:3.10-slim
+          command: ["python", "/bench/bench.py"]
+          env:
+            - name: TARGET_URL
+              value: "http://vpr-triton-service:8000/v2/models/vpr_encoder/versions/1/infer"
+            - name: CONCURRENCY
+              value: "__CONCURRENCY__"
+            - name: DURATION_SEC
+              value: "__DURATION_SEC__"
+          volumeMounts:
+            - name: bench-code
+              mountPath: /bench
+      volumes:
+        - name: bench-code
+          configMap:
+            name: vpr-bench-code

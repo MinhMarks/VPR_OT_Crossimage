@@ -1,0 +1,181 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: vpr-triton-sim-code
+data:
+  sim_triton.py: |
+    import json
+    import math
+    import os
+    import struct
+    import time
+    from http.server import BaseHTTPRequestHandler, HTTPServer
+    from socketserver import ThreadingMixIn
+
+    CPU_BURN_MS = float(os.environ.get("CPU_BURN_MS", "140"))
+    DESC_DIM = 8448
+    VAL = 1.0 / math.sqrt(DESC_DIM)
+    ONE_ROW_BYTES = struct.pack(f"<{DESC_DIM}f", *([VAL] * DESC_DIM))
+
+
+    class ThreadingHTTPServer(ThreadingMixIn, HTTPServer):
+        daemon_threads = True
+
+
+    class SimTritonHandler(BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+
+        def log_message(self, format, *args):
+            pass
+
+        def do_GET(self):
+            if self.path.endswith("/ready") or self.path.endswith("/live"):
+                self.send_response(200)
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+            else:
+                self.send_response(404)
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+
+        def do_POST(self):
+            length = int(self.headers.get("Content-Length", "0"))
+            body = self.rfile.read(length) if length > 0 else b""
+            hdr_len = self.headers.get("Inference-Header-Content-Length")
+            try:
+                meta_bytes = body[: int(hdr_len)] if hdr_len else body
+                req_meta = json.loads(meta_bytes.decode("utf-8")) if meta_bytes else {}
+            except Exception:
+                req_meta = {}
+
+            inputs = req_meta.get("inputs") or [{}]
+            shape = inputs[0].get("shape") or [4, 3, 224, 224]
+            batch_n = int(shape[0]) if shape else 4
+            out_req = (req_meta.get("outputs") or [{}])[0]
+            want_binary = bool(out_req.get("parameters", {}).get("binary_data", False))
+
+            # Đốt CPU thật (thay cho time.sleep) để metrics-server thấy tải tăng và kích hoạt HPA
+            deadline = time.perf_counter() + (CPU_BURN_MS / 1000.0)
+            acc = 1.0001
+            while time.perf_counter() < deadline:
+                for _ in range(500):
+                    acc = math.sqrt(acc * 1.00001) + 0.0001
+
+            raw_bytes = ONE_ROW_BYTES * batch_n
+            if want_binary:
+                resp_meta = json.dumps(
+                    {
+                        "model_name": "vpr_encoder",
+                        "model_version": "1",
+                        "outputs": [
+                            {
+                                "name": "output__0",
+                                "datatype": "FP32",
+                                "shape": [batch_n, DESC_DIM],
+                                "parameters": {"binary_data_size": len(raw_bytes)},
+                            }
+                        ],
+                    }
+                ).encode("utf-8")
+                payload = resp_meta + raw_bytes
+                self.send_response(200)
+                self.send_header("Content-Type", "application/octet-stream")
+                self.send_header("Inference-Header-Content-Length", str(len(resp_meta)))
+                self.send_header("Content-Length", str(len(payload)))
+                self.end_headers()
+                self.wfile.write(payload)
+            else:
+                payload = json.dumps(
+                    {
+                        "model_name": "vpr_encoder",
+                        "model_version": "1",
+                        "outputs": [
+                            {
+                                "name": "output__0",
+                                "datatype": "FP32",
+                                "shape": [batch_n, DESC_DIM],
+                                "data": [VAL] * (batch_n * DESC_DIM),
+                            }
+                        ],
+                    }
+                ).encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(payload)))
+                self.end_headers()
+                self.wfile.write(payload)
+
+
+    if __name__ == "__main__":
+        server = ThreadingHTTPServer(("0.0.0.0", 8000), SimTritonHandler)
+        print("Triton HTTP v2 simulator listening on :8000", flush=True)
+        server.serve_forever()
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: vpr-triton-deployment
+  labels:
+    app: vpr-triton
+    mode: scale-sim
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: vpr-triton
+  template:
+    metadata:
+      labels:
+        app: vpr-triton
+    spec:
+      containers:
+        - name: triton-sim
+          image: python:3.10-slim
+          command: ["python", "/app/sim_triton.py"]
+          env:
+            - name: CPU_BURN_MS
+              value: "140"
+          ports:
+            - containerPort: 8000
+              name: http
+          volumeMounts:
+            - name: sim-code
+              mountPath: /app
+          readinessProbe:
+            httpGet:
+              path: /v2/health/ready
+              port: 8000
+            initialDelaySeconds: 2
+            periodSeconds: 3
+          livenessProbe:
+            httpGet:
+              path: /v2/health/live
+              port: 8000
+            initialDelaySeconds: 5
+            periodSeconds: 10
+          # Ngưỡng CPU thấp (100m) để Cloud Shell VM dễ dàng scale lên 3-4 Pods khi tải tăng
+          resources:
+            requests:
+              memory: "64Mi"
+              cpu: "100m"
+            limits:
+              memory: "256Mi"
+              cpu: "400m"
+      volumes:
+        - name: sim-code
+          configMap:
+            name: vpr-triton-sim-code
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: vpr-triton-service
+spec:
+  selector:
+    app: vpr-triton
+  ports:
+    - name: http
+      protocol: TCP
+      port: 8000
+      targetPort: 8000
+  type: ClusterIP
