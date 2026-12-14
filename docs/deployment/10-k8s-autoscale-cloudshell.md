@@ -31,6 +31,16 @@ Script tự chạy 2 pha giống hệt nhau về tải (`10 luồng × 150s`), p
 - `comparison_report.md`: Bảng so sánh Markdown + chuỗi thời gian scale.
 - `comparison_summary.csv` & `timeseries.csv`: Dữ liệu CSV để vẽ biểu đồ.
 
+### Chạy Stress & Breakpoint Test (Đẩy tối đa công suất Node `1 → 8` Pods)
+
+Để tìm **Peak RPS**, **điểm bão hòa CPU của VM**, **ngưỡng gãy (Breakpoint)** khi tăng tải bậc thang `5 → 15 → 30 → 60 → 100 → 5` luồng (`45s`/bậc) và kiểm tra **tự phục hồi**:
+
+```bash
+./deployment/k8s/scale-lab/run_stress_test.sh
+```
+
+Kết quả được tổng hợp tại `deployment/k8s/scale-lab/bench_results/stress_report.md` và `stress_summary.csv`.
+
 ---
 
 ## Tổng quan 2 chế độ thực hành

@@ -27,6 +27,9 @@ done
 
 if [ "$CLEAN" = "true" ]; then
   echo "[Cleanup] Đang xóa tài nguyên scale-lab..."
+  kubectl delete job vpr-bench-baseline vpr-bench-hpa vpr-triton-stress --ignore-not-found
+  kubectl delete cm vpr-bench-code vpr-stress-code --ignore-not-found
+  kubectl delete hpa vpr-triton-stress-hpa --ignore-not-found
   kubectl delete -f "${SCRIPT_DIR}/04-loadgen-job.yaml" --ignore-not-found
   kubectl delete -f "${SCRIPT_DIR}/01-triton-hpa.yaml" --ignore-not-found
   kubectl delete -f "${SCRIPT_DIR}/03-triton-sim-for-cloudshell.yaml" --ignore-not-found

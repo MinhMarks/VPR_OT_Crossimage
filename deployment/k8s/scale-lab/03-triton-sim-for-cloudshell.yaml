@@ -20,6 +20,7 @@ data:
 
     class ThreadingHTTPServer(ThreadingMixIn, HTTPServer):
         daemon_threads = True
+        request_queue_size = 128
 
 
     class SimTritonHandler(BaseHTTPRequestHandler):
