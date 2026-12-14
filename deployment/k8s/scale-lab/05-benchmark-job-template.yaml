@@ -41,6 +41,7 @@ data:
 
     def worker(stop_at):
         ok = err = 0
+        first_error = None
         lats_ms = []
         while time.time() < stop_at:
             t0 = time.perf_counter()
@@ -53,10 +54,14 @@ data:
                         ok += 1
                     else:
                         err += 1
-            except Exception:
+                        if first_error is None:
+                            first_error = f"HTTP {resp.status}"
+            except Exception as exc:
                 err += 1
+                if first_error is None:
+                    first_error = f"{type(exc).__name__}: {exc}"
             lats_ms.append((time.perf_counter() - t0) * 1000.0)
-        return ok, err, lats_ms
+        return ok, err, lats_ms, first_error
 
 
     def main():
@@ -64,12 +69,15 @@ data:
         stop_at = time.time() + DURATION_SEC
         total_ok = total_err = 0
         all_lats = []
+        sample_error = None
 
         with ThreadPoolExecutor(max_workers=CONCURRENCY) as pool:
-            for ok, err, lats in pool.map(lambda _: worker(stop_at), range(CONCURRENCY)):
+            for ok, err, lats, ferr in pool.map(lambda _: worker(stop_at), range(CONCURRENCY)):
                 total_ok += ok
                 total_err += err
                 all_lats.extend(lats)
+                if sample_error is None and ferr is not None:
+                    sample_error = ferr
 
         elapsed = max(1e-6, time.perf_counter() - t_start)
         total = total_ok + total_err
@@ -87,6 +95,7 @@ data:
             "p95_ms": round(percentile(sorted_lats, 95), 2),
             "p99_ms": round(percentile(sorted_lats, 99), 2),
             "max_ms": round(sorted_lats[-1] if sorted_lats else 0.0, 2),
+            "sample_error": sample_error,
         }
         print("BENCH_JSON:" + json.dumps(summary), flush=True)
 

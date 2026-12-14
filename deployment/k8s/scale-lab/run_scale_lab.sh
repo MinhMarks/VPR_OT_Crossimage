@@ -38,24 +38,15 @@ fi
 # Ghi toàn bộ log ra màn hình và lưu file report để tiện gửi phân tích
 exec > >(tee "$REPORT_FILE") 2>&1
 
+# shellcheck source=ensure_cloudshell_minikube.sh
+source "${SCRIPT_DIR}/ensure_cloudshell_minikube.sh"
+
 echo "=== VPR K8s Autoscale Lab (mode=${MODE}) ==="
 echo "Start time: $(date -u '+%Y-%m-%d %H:%M:%S UTC')"
 
-echo "[1/5] Kiểm tra Minikube..."
-if ! minikube status >/dev/null 2>&1; then
-  minikube start
-fi
-
+echo "[1/5] Kiểm tra Minikube & mạng ClusterIP..."
 echo "[2/5] Bật metrics-server và chờ số liệu sẵn sàng..."
-minikube addons enable metrics-server
-for i in $(seq 1 24); do
-  if kubectl top nodes >/dev/null 2>&1; then
-    echo "metrics-server ready!"
-    break
-  fi
-  echo "  Đang chờ metrics-server (${i}/24)..."
-  sleep 5
-done
+ensure_minikube_and_metrics
 
 echo "[3/5] Triển khai Triton (mode=${MODE}) và HPA..."
 if [ "$MODE" = "real" ]; then
@@ -67,6 +58,7 @@ kubectl apply -f "${SCRIPT_DIR}/01-triton-hpa.yaml"
 
 echo "  Đang chờ Pod Triton đầu tiên Ready..."
 kubectl rollout status deployment/vpr-triton-deployment --timeout=600s
+preflight_triton_service
 
 echo "[4/5] Khởi chạy Job bắn tải 120s vào vpr-triton-service:8000..."
 kubectl delete job vpr-triton-loadgen --ignore-not-found >/dev/null 2>&1 || true

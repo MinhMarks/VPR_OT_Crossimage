@@ -131,17 +131,9 @@ run_phase() {
 }
 
 echo "=== VPR K8s A/B Benchmark: Không HPA vs Có HPA (mode=${MODE}) ==="
-if ! minikube status >/dev/null 2>&1; then
-  minikube start
-fi
-minikube addons enable metrics-server >/dev/null
-for i in $(seq 1 24); do
-  if kubectl top nodes >/dev/null 2>&1; then
-    break
-  fi
-  echo "Đang chờ metrics-server (${i}/24)..."
-  sleep 5
-done
+# shellcheck source=ensure_cloudshell_minikube.sh
+source "${SCRIPT_DIR}/ensure_cloudshell_minikube.sh"
+ensure_minikube_and_metrics
 
 echo ""
 echo "[1/4] Chuẩn bị Deployment Triton (mode=${MODE})..."
@@ -156,6 +148,7 @@ echo "[2/4] PHA 1 — BASELINE (KHÔNG HPA, cố định 1 Pod)..."
 kubectl delete -f "${SCRIPT_DIR}/01-triton-hpa.yaml" --ignore-not-found >/dev/null 2>&1 || true
 kubectl scale deployment/vpr-triton-deployment --replicas=1
 kubectl rollout status deployment/vpr-triton-deployment --timeout=600s
+preflight_triton_service
 sleep 10
 run_phase "baseline" "vpr-bench-baseline"
 
